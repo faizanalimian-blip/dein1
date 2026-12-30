@@ -1,0 +1,218 @@
+ import wixData from 'wix-data';
+ import wixUsersBackend from 'wix-users-backend';
+ import wixCrmBackend from 'wix-crm-backend';
+
+ const url = `https://www.dein-piercing.de/`; // Change this URL to your site's URL
+
+ export function getUserName() {
+     if (wixUsersBackend.currentUser.loggedIn) {
+         const member = wixUsersBackend.getUser(wixUsersBackend.currentUser.id);
+         return member.memberName;
+     }
+ }
+
+ export async function insertToBackInStock(firstName, email, productId) {
+     try {
+         let contactId = await wixCrmBackend.createContact({
+             'firstName': firstName,
+             'emails': [email]
+         });
+
+         if (!contactId) {
+             contactId = wixUsersBackend.currentUser.id;
+         }
+         if (contactId) {
+             return await insertToCollection(contactId, `${firstName}`, productId);
+         }
+         return false;
+
+     } catch (err) {
+         console.log("1111111111111111111")
+         if (wixUsersBackend.currentUser.loggedIn) {
+             console.log("2222222222222")
+             return await insertToCollection(wixUsersBackend.currentUser.id, `${firstName} `, productId);
+         } else {
+             try {
+                 console.log("444444444444444444444")
+                 // const queryContactResults = await wixData.query('Members/PrivateMembersData').eq('loginEmail', email).find({ 'suppressAuth': true });
+
+                 const queryContactResults = await wixData.query("Members/PrivateMembersData")
+                     .eq('loginEmail', email)
+                     .find({ 'suppressAuth': true })
+                     .then((results) => {
+                         console.log("777777777777777777")
+                         if (results.items.length > 0) {
+                             let firstItem = results.items[0]; //see item below
+                             console.log("8888888888888888888")
+
+                             return results
+                         } else {
+                             // handle case where no matching items found
+                             console.log("99999999999999")
+                         }
+                     })
+                     .catch((erddr) => {
+                         let errorMsg = err;
+                         console.log("000000000000000000000000")
+                     });
+
+                 console.log("queryContactResults")
+                 console.log(queryContactResults.items[0])
+                 console.log("queryContactResults")
+                 if (queryContactResults.items.length > 0) {
+                     console.log("5555555555555555")
+                     const contactId = queryContactResults.items[0]._id;
+                     return await insertToCollection(contactId, `${firstName} `, productId);
+                 }
+             } catch (error) {
+                 console.log("66666666666666666")
+                 console.error('Error in insertToBackInStock in backInStock.jsw', err.message);
+                 return false;
+             }
+         }
+         console.error('Error in insertToBackInStock in backInStock.jsw', err.message);
+         return false;
+     }
+ }
+
+ async function insertToCollection(contactId, name, productId) {
+     try {
+         if (!contactId || !productId) {
+             return false;
+         }
+         const insertResults = await wixData.insert('backInStock', {
+             'title': name,
+             'product': productId,
+             'contactId': contactId
+         }, { 'suppressAuth': true });
+
+         if (insertResults && insertResults._id) {
+             return await sendConfirmationEmail(insertResults);
+         }
+         return false;
+
+     } catch (err) {
+         console.error('Error in insertToCollection in backInStock.jsw', err.message);
+         return false;
+     }
+ }
+
+ async function sendConfirmationEmail(item) {
+
+     try {
+         const productItem = await wixData.get('Stores/Products', item.product);
+         await wixCrmBackend.emailContact('SHBvAHC', item.contactId, {
+             'variables': {
+                 'productName': productItem.name,
+                 'userName': item.title,
+                 'link': url + '/backinstock/emailconfirmation/' + item._id
+             }
+         })
+         console.log(`Email confirmation for item ${item.product} sent to ${item.contactId}`);
+         return true;
+     } catch (err) {
+         console.error('Error in sendConfirmationEmail in backInStock.jsw -> ', err.message);
+         return false;
+     }
+ }
+
+ export async function confirmEmail(itemId) {
+     try {
+         const item = await wixData.get('backInStock', itemId, { 'suppressAuth': true });
+
+         if (item && item._id) {
+             item.emailConfirmed = true;
+             const results = await wixData.update('backInStock', item, { 'suppressAuth': true });
+             if (results && results._id) {
+                 return true;
+             }
+         }
+         return false;
+
+     } catch (err) {
+         console.error('Confirm Email error in backInStock.jsw. itemID: ', itemId, 'error: ', err.message);
+         return false;
+     }
+ }
+
+ export async function sendBackInStockNotification() {
+     const data = await wixData.query('backInStock').ne('notificationSent', true).eq('emailConfirmed', true).include('product').limit(1000).find({ 'suppressAuth': true });
+     if (data && data.items && data.items.length > 0) {
+         const items = data.items;
+         for (let i = 0; i < items.length; i++) {
+
+             const item = items[i];
+             console.log(item.product)
+
+             wixData.query("Stores/Products")
+
+                 .eq("_id", item.product)
+                 .find()
+                 .then(async (results) => {
+                     if (results.items.length > 0) {
+                         let firstItem = results.items[0];
+
+                         if (firstItem.inStock) {
+                             console.log("YES")
+                             //await emailContact(item);
+
+                             await wixCrmBackend.emailContact("SHBzoBE", item.contactId, {
+                                     'variables': {
+                                         'productName': firstItem.name,
+                                         'link': url + firstItem.productPageUrl
+                                     }
+                                 })
+                                 .then(async () => {
+
+                                     console.log("Sent 1111111")
+
+                                     console.log(`Email notification that item ${firstItem.name} is back in stock sent to ${item.contactId},link ${firstItem.productPageUrl}`);
+
+                                     item.notificationSent = true
+                                     await wixData.update('backInStock', item, { 'suppressAuth': true }).then(async (results2) => {
+                                             console.log("Sent Updated")
+                                         })
+                                         .catch((err) => {
+                                             let errorMsg = err;
+                                             console.log("Sent 22")
+                                         });
+                                 })
+                                 .catch((err) => {
+                                     // there was an error sending the email
+                                     console.log("Sent 333")
+                                 });
+
+                         } else {
+
+                             console.log("NO")
+                         }
+
+                     } else {
+
+                     }
+                 })
+                 .catch((err) => {
+                     let errorMsg = err;
+                 });
+
+         }
+         return true;
+     } else {
+         console.log(`Error. No item to send in sendBackInStockNotification in backInStock.jsw`);
+         return 'no item to send';
+     }
+ }
+
+ async function emailContact(item) {
+     console.log("Sent Entered")
+     /*
+         await wixCrmBackend.emailContact('SHBzoBE', item.contactId, {
+             'variables': {
+                 'productName': item.product.name,
+                 'userName': item.title,
+                 'link': url + item.product.productPageUrl
+             }
+         })
+     */
+
+ }
